@@ -61,23 +61,11 @@
   .note { font-size: 13px; color: var(--muted); line-height: 1.5; }
   .tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .tools button, .tools label { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-  body:not(.signed-in) nav, body:not(.signed-in) main { display: none; }
-  body.signed-in #login { display: none; }
-  #login { max-width: 420px; margin: 18vh auto 0; padding: 0 16px; text-align: center; }
-  #login h1 { font-size: 26px; margin: 0 0 8px; }
-  #login .big { width: 100%; padding: 18px; font-size: 17px; background: var(--card); color: var(--ink); border-color: var(--line); }
-  #loginMsg { margin-top: 14px; }
   #syncState { font-size: 12px; color: var(--muted); text-align: center; margin-top: 8px; }
   @media (max-width: 560px) { .stats { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(7, 1fr); } .wk, .dow.wkh { display: none; } }
 </style>
 </head>
 <body>
-<section id="login">
-  <h1>⏱ Time Clock</h1>
-  <p class="note">Sign in once on each device. Your hours stay in sync between your phone and computer.</p>
-  <button class="big" id="signInBtn">Sign in with Google</button>
-  <p class="note" id="loginMsg"></p>
-</section>
 <nav>
   <button data-page="clock" class="active">Clock</button>
   <button data-page="calendar">Calendar</button>
@@ -131,89 +119,34 @@
     </div>
     <div class="card">
       <h2>Account &amp; backup</h2>
-      <p class="note">Signed in as <b id="who"></b>. Your hours are saved online and sync to every device you sign in on. You can also download a backup file for extra safety.</p>
+      <p class="note">Your hours are saved in this browser. Download a backup file to keep or transfer a copy.</p>
       <div class="tools">
         <button id="exportBtn">Download backup</button>
         <label>Restore backup<input type="file" id="importFile" accept=".json" hidden></label>
-        <button id="signOutBtn">Sign out</button>
       </div>
     </div>
   </section>
 </main>
 
-<script type="module">
-import { firebaseConfig } from './firebase-config.js';
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut }
-  from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { initializeFirestore, persistentLocalCache, doc, onSnapshot, setDoc, getDoc }
-  from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
-
+<script>
 const RATE = 12;
 const KEY = 'timeclock.v1';
 // First pay period: Wed Nov 18 2026 – Tue Dec 1 2026, paid Fri Dec 4 2026. Then every 14 days.
 const PERIOD_ANCHOR = [2026, 10, 18]; // year, monthIndex, day (Wednesday)
 
-const loginMsg = document.getElementById('loginMsg');
 const syncState = document.getElementById('syncState');
 let data = { sessions: [], open: null };
-let userDoc = null;
-
-if (!firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith('PASTE')) {
-  document.getElementById('signInBtn').disabled = true;
-  loginMsg.textContent = 'Setup not finished: fill in firebase-config.js (see SETUP.md).';
-  throw new Error('firebase-config.js not filled in');
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY));
+  if (saved && Array.isArray(saved.sessions)) data = saved;
+} catch {
+  localStorage.removeItem(KEY);
 }
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-// Offline cache: clock in/out works without signal and syncs when you're back online.
-const db = initializeFirestore(app, { localCache: persistentLocalCache() });
-
-document.getElementById('signInBtn').onclick = async () => {
-  const provider = new GoogleAuthProvider();
-  try { await signInWithPopup(auth, provider); }
-  catch (e) {
-    if (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment') {
-      await signInWithRedirect(auth, provider);
-    } else if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') {
-      loginMsg.textContent = 'Sign-in failed: ' + (e.code || e.message);
-    }
-  }
-};
-document.getElementById('signOutBtn').onclick = () => signOut(auth);
-
-let unsub = null;
-onAuthStateChanged(auth, async user => {
-  if (unsub) { unsub(); unsub = null; }
-  document.body.classList.toggle('signed-in', !!user);
-  if (!user) { userDoc = null; data = { sessions: [], open: null }; return; }
-  document.getElementById('who').textContent = user.email;
-  userDoc = doc(db, 'users', user.uid);
-  // One-time: move hours saved by the old local-only version into the cloud.
-  try {
-    const old = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (old && old.sessions && old.sessions.length) {
-      const snap = await getDoc(userDoc);
-      if (!snap.exists() || !(snap.data().sessions || []).length) {
-        await setDoc(userDoc, { sessions: old.sessions, open: old.open || null });
-      }
-      localStorage.removeItem(KEY);
-    }
-  } catch (e) { console.warn('Migration skipped', e); }
-  unsub = onSnapshot(userDoc, { includeMetadataChanges: true }, snap => {
-    const d = snap.data() || {};
-    data = { sessions: d.sessions || [], open: d.open || null };
-    syncState.textContent = snap.metadata.hasPendingWrites ? 'Saving… (will sync when online)' : 'Synced ✓';
-    render();
-  }, e => { syncState.textContent = 'Sync error: ' + e.code; });
-});
-
 function save() {
-  if (!userDoc) return;
+  localStorage.setItem(KEY, JSON.stringify(data));
+  syncState.textContent = 'Saved on this device ✓';
   render();
-  setDoc(userDoc, { sessions: data.sessions, open: data.open })
-    .catch(e => alert('Could not save: ' + (e.code || e.message)));
 }
 
 // ---- date helpers (local time, DST-safe day math) ----
