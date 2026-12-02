@@ -101,7 +101,7 @@
       <div class="grid" id="calGrid"></div>
       <div id="dayDetail"></div>
     </div>
-    <p class="note">Rows run Wednesday → Tuesday, matching your work week. The right column is that week's total. Gold days are paydays. Click a day to see its shifts.</p>
+    <p class="note">Rows run Wednesday → Tuesday, matching your work week. The right column is that week's total. Gold days are paydays, showing your estimated take-home pay after taxes. Click a day to see its shifts.</p>
   </section>
 
   <!-- PAY PAGE -->
@@ -137,6 +137,7 @@ const KEY = 'timeclock.v1';
 // Pay period: Wed Nov 25 2026 – Tue Dec 8 2026, paid Wed Dec 16 2026 (pay runs one week behind). Then every 14 days.
 const PERIOD_ANCHOR = [2026, 10, 25]; // year, monthIndex, day (Wednesday)
 const PAY_LAG = 21; // payday = period start + 21 days (8 days after the period ends)
+const CITY_TAX = 1.5, SCHOOL_TAX = 1.25; // City of Geneva, Geneva Area City Schools
 
 const syncState = document.getElementById('syncState');
 let data = { sessions: [], open: null };
@@ -181,6 +182,33 @@ const fmtTime = ms => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeri
 const fmtHrs = h => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
 const fmtDec = h => h.toFixed(2);
 const money = n => n.toLocaleString(undefined, { style: 'currency', currency: 'USD' });
+
+// ---- estimated taxes (2026 rates, single filer, no dependents) ----
+// Federal: annualize the paycheck, subtract the $16,100 standard deduction, apply 2026 brackets.
+// Ohio: flat 2.75% on yearly income over $26,050. Plus Social Security, Medicare, city and school district tax.
+const FED_STD = 16100;
+const FED_BRACKETS = [[12400, .10], [50400, .12], [105700, .22], [201775, .24], [256225, .32], [640600, .35], [Infinity, .37]];
+function bracketTax(income) {
+  let tax = 0, prev = 0;
+  for (const [top, rate] of FED_BRACKETS) { if (income <= prev) break; tax += (Math.min(income, top) - prev) * rate; prev = top; }
+  return tax;
+}
+const cents = n => Math.round(n * 100) / 100;
+function estimateTaxes(gross, perYear, cityPct, cityName, schoolPct, schoolName) {
+  const annual = gross * perYear;
+  const parts = [
+    ['Federal', cents(bracketTax(Math.max(0, annual - FED_STD)) / perYear)],
+    ['Social Security 6.2%', cents(gross * .062)],
+    ['Medicare 1.45%', cents(gross * .0145)],
+    ['Ohio state', cents(Math.max(0, annual - 26050) * .0275 / perYear)],
+  ];
+  if (cityPct > 0) parts.push([`${cityName || 'City'} ${cityPct}%`, cents(gross * cityPct / 100)]);
+  if (schoolPct > 0) parts.push([`${schoolName || 'School district'} ${schoolPct}%`, cents(gross * schoolPct / 100)]);
+  const total = cents(parts.reduce((t, [, v]) => t + v, 0));
+  return { gross: cents(gross), total, net: cents(gross - total), parts };
+}
+const taxLine = t => `Before taxes ${money(t.gross)} − taxes ${money(t.total)} (` + t.parts.map(([n, v]) => `${n} ${money(v)}`).join(', ') + ')';
+const takeHome = gross => estimateTaxes(gross, 26, CITY_TAX, 'Geneva city', SCHOOL_TAX, 'Geneva schools');
 
 // Hours per day. A shift is counted on the day you clocked in.
 function hoursByDay(includeOpen = true) {
@@ -253,7 +281,7 @@ function renderCal() {
       const d = addDays(ws, i), k = keyOf(d), h = map[k] || 0;
       const pi = paydayInfo(d);
       const cls = ['day', d.getMonth() !== calMonth.getMonth() && 'other', k === todayK && 'today', h > 0 && 'worked', pi && 'payday'].filter(Boolean).join(' ');
-      html += `<div class="${cls}" data-k="${k}"><div class="n">${d.getDate()}</div>${pi ? (amt => `<div class="pd"><span class="full">Payday<br>${money(amt)}</span><span class="short">Pay<br>$${Math.round(amt)}</span></div>`)(sumRange(map, pi.start, pi.end) * RATE) : ''}${h > 0 ? `<div class="h">${fmtDec(h)}h</div>` : ''}</div>`;
+      html += `<div class="${cls}" data-k="${k}"><div class="n">${d.getDate()}</div>${pi ? (amt => `<div class="pd"><span class="full">Payday<br>${money(amt)}</span><span class="short">Pay<br>$${Math.round(amt)}</span></div>`)(takeHome(sumRange(map, pi.start, pi.end) * RATE).net) : ''}${h > 0 ? `<div class="h">${fmtDec(h)}h</div>` : ''}</div>`;
     }
     html += `<div class="wk"><b>${fmtDec(sumRange(map, ws, addDays(ws, 6)))}</b>hrs</div>`;
   }
@@ -267,12 +295,14 @@ function renderDetail() {
   if (!selectedDay) { box.innerHTML = ''; return; }
   const list = data.sessions.map((s, i) => ({ ...s, i })).filter(s => keyOf(new Date(s.in)) === selectedDay);
   const pi = paydayInfo(parseKey(selectedDay));
+  const t = pi && takeHome(sumRange(hoursByDay(), pi.start, pi.end) * RATE);
   const title = fmtDate(parseKey(selectedDay), { weekday: 'long', month: 'long', day: 'numeric' }) +
-    (pi ? ` · Payday: ${money(sumRange(hoursByDay(), pi.start, pi.end) * RATE)} for ${fmtDate(pi.start)} – ${fmtDate(pi.end)}` : '');
-  if (!list.length) { box.innerHTML = `<b>${title}</b> — no shifts.`; return; }
+    (pi ? ` · Payday: about ${money(t.net)} after taxes, for ${fmtDate(pi.start)} – ${fmtDate(pi.end)}` : '');
+  const taxNote = pi ? `<p class="note">${taxLine(t)}. Estimate only — your real check may differ a little.</p>` : '';
+  if (!list.length) { box.innerHTML = `<b>${title}</b> — no shifts.${taxNote}`; return; }
   const total = list.reduce((t, s) => t + (s.out - s.in) / 3600000, 0);
   box.innerHTML = `<b>${title}</b> — ${fmtHrs(total)} (${money(total * RATE)})<table>` +
-    list.map(s => `<tr><td>${fmtTime(s.in)} – ${fmtTime(s.out)}</td><td class="num">${fmtHrs((s.out - s.in) / 3600000)}</td><td class="num"><button data-i="${s.i}">Delete</button></td></tr>`).join('') + '</table>';
+    list.map(s => `<tr><td>${fmtTime(s.in)} – ${fmtTime(s.out)}</td><td class="num">${fmtHrs((s.out - s.in) / 3600000)}</td><td class="num"><button data-i="${s.i}">Delete</button></td></tr>`).join('') + '</table>' + taxNote;
   box.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => {
     if (!confirm('Delete this shift? This cannot be undone.')) return;
     data.sessions.splice(+b.dataset.i, 1); save(); render();
@@ -336,3 +366,4 @@ setInterval(() => { if (data.open) renderClock(); }, 1000);
 </script>
 </body>
 </html>
+
