@@ -131,8 +131,9 @@
 <script>
 const RATE = 12;
 const KEY = 'timeclock.v1';
-// First pay period: Wed Nov 18 2026 – Tue Dec 1 2026, paid Fri Dec 4 2026. Then every 14 days.
-const PERIOD_ANCHOR = [2026, 10, 18]; // year, monthIndex, day (Wednesday)
+// Pay period: Wed Nov 25 2026 – Tue Dec 8 2026, paid Wed Dec 16 2026 (pay runs one week behind). Then every 14 days.
+const PERIOD_ANCHOR = [2026, 10, 25]; // year, monthIndex, day (Wednesday)
+const PAY_LAG = 21; // payday = period start + 21 days (8 days after the period ends)
 
 const syncState = document.getElementById('syncState');
 let data = { sessions: [], open: null };
@@ -163,7 +164,7 @@ const anchor = new Date(...PERIOD_ANCHOR);
 function periodOf(d) {
   const idx = Math.floor((dayNum(d) - dayNum(anchor)) / 14);
   const start = addDays(anchor, idx * 14);
-  return { idx, start, end: addDays(start, 13), payday: addDays(start, 16) };
+  return { idx, start, end: addDays(start, 13), payday: addDays(start, PAY_LAG) };
 }
 const fmtDate = (d, opts = { month: 'short', day: 'numeric' }) => d.toLocaleDateString(undefined, opts);
 const fmtTime = ms => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -214,10 +215,14 @@ function renderClock() {
   const ws = weekStart(now), we = addDays(ws, 6);
   document.getElementById('sWeek').textContent = fmtHrs(sumRange(map, ws, we));
   document.getElementById('sWeekRange').textContent = `Wed ${fmtDate(ws)} – Tue ${fmtDate(we)}`;
-  const p = periodOf(now);
+  // Next paycheck = the soonest payday that hasn't passed (pay runs one week behind)
+  const cur = periodOf(now);
+  let p = periodOf(addDays(cur.start, -14));
+  if (p.idx < 0 || dayNum(p.payday) < dayNum(now)) p = cur;
   const hrs = sumRange(map, p.start, p.end);
+  const done = p.idx !== cur.idx;
   document.getElementById('sPay').textContent = money(hrs * RATE);
-  document.getElementById('sPayDate').textContent = `Fri ${fmtDate(p.payday)} · ${fmtDec(hrs)} hrs so far`;
+  document.getElementById('sPayDate').textContent = `Wed ${fmtDate(p.payday)} · for ${fmtDate(p.start)} – ${fmtDate(p.end)} · ${fmtDec(hrs)} hrs${done ? '' : ' so far'}`;
 }
 
 // ---- calendar page ----
@@ -271,10 +276,11 @@ function renderPay() {
   // Pay periods: from first worked period (or the first payday) up to the current one
   let rows = '';
   for (let i = cur.idx; i >= Math.min(periodOf(first).idx, 0); i--) {
-    const start = addDays(anchor, i * 14), end = addDays(start, 13), payday = addDays(start, 16);
+    const start = addDays(anchor, i * 14), end = addDays(start, 13), payday = addDays(start, PAY_LAG);
     const hrs = sumRange(map, start, end);
-    const isCur = i === cur.idx;
-    rows += `<tr class="${isCur ? 'current' : ''}"><td>Fri ${fmtDate(payday, { month: 'short', day: 'numeric', year: 'numeric' })}${isCur ? '<span class="tag">upcoming</span>' : ''}</td>
+    const isCur = i === cur.idx, upcoming = dayNum(payday) >= dayNum(now);
+    const tag = isCur ? 'working now' : upcoming ? 'upcoming' : '';
+    rows += `<tr class="${upcoming ? 'current' : ''}"><td>Wed ${fmtDate(payday, { month: 'short', day: 'numeric', year: 'numeric' })}${tag ? `<span class="tag">${tag}</span>` : ''}</td>
       <td>${fmtDate(start)} – ${fmtDate(end)}</td><td class="num">${fmtDec(hrs)}</td><td class="num">${money(hrs * RATE)}</td></tr>`;
   }
   document.getElementById('payBody').innerHTML = rows;
@@ -317,4 +323,3 @@ setInterval(() => { if (data.open) renderClock(); }, 1000);
 </script>
 </body>
 </html>
-
