@@ -11,11 +11,11 @@
 <style>
   :root {
     --bg: #f6f5f2; --card: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e4e2dc;
-    --green: #1f8a4c; --green-bg: #e6f4ec; --red: #c0392b; --red-bg: #fbeae8; --accent: #2b59c3;
+    --green: #1f8a4c; --green-bg: #e6f4ec; --red: #c0392b; --red-bg: #fbeae8; --accent: #2b59c3; --gold: #a86b00; --gold-bg: #fdf0d2;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #16161a; --card: #212126; --ink: #f2f2f4; --muted: #9a9aa3; --line: #33333a;
-      --green: #43c07a; --green-bg: #1d3326; --red: #ef6b5c; --red-bg: #3a2220; --accent: #7fa2ff; }
+      --green: #43c07a; --green-bg: #1d3326; --red: #ef6b5c; --red-bg: #3a2220; --accent: #7fa2ff; --gold: #f2c14e; --gold-bg: #3d3112; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
@@ -46,12 +46,15 @@
   .tag { font-size: 11px; background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 7px; margin-left: 6px; font-weight: 500; }
   .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
   .cal-head button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 16px; }
-  .grid { display: grid; grid-template-columns: repeat(7, 1fr) 70px; gap: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)) 70px; gap: 4px; }
   .dow { font-size: 11px; color: var(--muted); text-align: center; text-transform: uppercase; padding: 4px 0; }
-  .day { min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 5px; font-size: 12px; cursor: pointer; background: var(--card); }
+  .day { min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 5px; font-size: 12px; cursor: pointer; background: var(--card); overflow: hidden; }
   .day.other { opacity: .35; }
   .day.today { outline: 2px solid var(--accent); }
   .day.worked { background: var(--green-bg); border-color: var(--green); }
+  .day.payday { background: var(--gold-bg); border-color: var(--gold); border-width: 2px; }
+  .day .pd { font-size: 11px; font-weight: 700; color: var(--gold); margin-top: 2px; line-height: 1.25; }
+  .day .pd .short { display: none; }
   .day .n { color: var(--muted); }
   .day .h { font-weight: 600; font-size: 14px; margin-top: 8px; color: var(--green); }
   .wk { font-size: 12px; text-align: center; display: flex; flex-direction: column; justify-content: center; color: var(--muted); }
@@ -62,7 +65,7 @@
   .tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .tools button, .tools label { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
   #syncState { font-size: 12px; color: var(--muted); text-align: center; margin-top: 8px; }
-  @media (max-width: 560px) { .stats { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(7, 1fr); } .wk, .dow.wkh { display: none; } }
+  @media (max-width: 560px) { .stats { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(7, minmax(0, 1fr)); } .day { padding: 4px 3px; } .day .h { font-size: 12px; } .day .pd .full { display: none; } .day .pd .short { display: inline; } .wk, .dow.wkh { display: none; } }
 </style>
 </head>
 <body>
@@ -98,7 +101,7 @@
       <div class="grid" id="calGrid"></div>
       <div id="dayDetail"></div>
     </div>
-    <p class="note">Rows run Wednesday → Tuesday, matching your work week. The right column is that week's total. Click a day to see its shifts.</p>
+    <p class="note">Rows run Wednesday → Tuesday, matching your work week. The right column is that week's total. Gold days are paydays. Click a day to see its shifts.</p>
   </section>
 
   <!-- PAY PAGE -->
@@ -161,6 +164,13 @@ const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 // Work week starts Wednesday (getDay() === 3)
 const weekStart = d => addDays(startOfDay(d), -((d.getDay() - 3 + 7) % 7));
 const anchor = new Date(...PERIOD_ANCHOR);
+// If d is a payday, returns the pay period it pays for; otherwise null
+function paydayInfo(d) {
+  const n = dayNum(d) - dayNum(anchor) - PAY_LAG;
+  if (n < 0 || n % 14 !== 0) return null;
+  const start = addDays(anchor, n);
+  return { start, end: addDays(start, 13) };
+}
 function periodOf(d) {
   const idx = Math.floor((dayNum(d) - dayNum(anchor)) / 14);
   const start = addDays(anchor, idx * 14);
@@ -241,8 +251,9 @@ function renderCal() {
   for (let ws = weekStart(calMonth); dayNum(ws) <= dayNum(monthEnd); ws = addDays(ws, 7)) {
     for (let i = 0; i < 7; i++) {
       const d = addDays(ws, i), k = keyOf(d), h = map[k] || 0;
-      const cls = ['day', d.getMonth() !== calMonth.getMonth() && 'other', k === todayK && 'today', h > 0 && 'worked'].filter(Boolean).join(' ');
-      html += `<div class="${cls}" data-k="${k}"><div class="n">${d.getDate()}</div>${h > 0 ? `<div class="h">${fmtDec(h)}h</div>` : ''}</div>`;
+      const pi = paydayInfo(d);
+      const cls = ['day', d.getMonth() !== calMonth.getMonth() && 'other', k === todayK && 'today', h > 0 && 'worked', pi && 'payday'].filter(Boolean).join(' ');
+      html += `<div class="${cls}" data-k="${k}"><div class="n">${d.getDate()}</div>${pi ? (amt => `<div class="pd"><span class="full">Payday<br>${money(amt)}</span><span class="short">Pay<br>$${Math.round(amt)}</span></div>`)(sumRange(map, pi.start, pi.end) * RATE) : ''}${h > 0 ? `<div class="h">${fmtDec(h)}h</div>` : ''}</div>`;
     }
     html += `<div class="wk"><b>${fmtDec(sumRange(map, ws, addDays(ws, 6)))}</b>hrs</div>`;
   }
@@ -255,7 +266,9 @@ function renderDetail() {
   const box = document.getElementById('dayDetail');
   if (!selectedDay) { box.innerHTML = ''; return; }
   const list = data.sessions.map((s, i) => ({ ...s, i })).filter(s => keyOf(new Date(s.in)) === selectedDay);
-  const title = fmtDate(parseKey(selectedDay), { weekday: 'long', month: 'long', day: 'numeric' });
+  const pi = paydayInfo(parseKey(selectedDay));
+  const title = fmtDate(parseKey(selectedDay), { weekday: 'long', month: 'long', day: 'numeric' }) +
+    (pi ? ` · Payday: ${money(sumRange(hoursByDay(), pi.start, pi.end) * RATE)} for ${fmtDate(pi.start)} – ${fmtDate(pi.end)}` : '');
   if (!list.length) { box.innerHTML = `<b>${title}</b> — no shifts.`; return; }
   const total = list.reduce((t, s) => t + (s.out - s.in) / 3600000, 0);
   box.innerHTML = `<b>${title}</b> — ${fmtHrs(total)} (${money(total * RATE)})<table>` +
